@@ -1,11 +1,16 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef, useState } from "react";
-import { MenuWebGLBackground } from "@/src/components/MenuWebGLBackground";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { DECADES, ROUNDS_PER_GAME, type Decade } from "@/lib/game-modes";
+import { AmbientFrame } from "@/src/components/AmbientFrame";
 
-const ROUNDS_PER_GAME = 5;
 const GAME_TOKEN_KEY = "cinemaguesser.gameToken";
+const DECADE_KEY = "cinemaguesser.decade";
+const LIGHT_KEY = "cinemaguesser.ambilight";
+const OPENING_FRAME_KEY = "cinemaguesser.openingFrame";
+const LIGHT_OPTIONS = { off: "Выкл.", low: "Слабый", standard: "Стандартный" } as const;
+type Intensity = keyof typeof LIGHT_OPTIONS;
 
 type GameScreen = "menu" | "game" | "results";
 
@@ -27,6 +32,16 @@ type GuessResult = {
   score: number;
 };
 
+type RoundSummary = GuessResult & {
+  roundNumber: number;
+  title: string | null;
+  year: number | null;
+  frameImage: string | null;
+  guessedTimestampSeconds: number;
+};
+
+const scoreFormat = new Intl.NumberFormat("ru-RU");
+
 function formatTime(totalSeconds: number) {
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -38,7 +53,54 @@ function formatTime(totalSeconds: number) {
       .padStart(2, "0")}`;
   }
 
-  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+  return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+}
+
+function Settings({ intensity, onChange }: { intensity: Intensity; onChange: (value: Intensity) => void }) {
+  return (
+    <details className="settings">
+      <summary className="button secondary icon-button" aria-label="Настройки" title="Настройки">⚙</summary>
+      <fieldset className="settings-panel">
+        <legend>Ambilight</legend>
+        {(Object.keys(LIGHT_OPTIONS) as Intensity[]).map((value) => (
+          <label key={value}>
+            <input type="radio" name="ambilight" checked={intensity === value} onChange={() => onChange(value)} />
+            {LIGHT_OPTIONS[value]}
+          </label>
+        ))}
+      </fieldset>
+    </details>
+  );
+}
+
+function Brand() {
+  return <span className="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 13h24v14H4zM4 13l-1-6 24-5 1 6-24 5ZM8 6l5 5m3-7 5 5m-8 9 6 3-6 3Z" /></svg>CinemaGuesser</span>;
+}
+
+function Progress({ current, complete = false }: { current: number; complete?: boolean }) {
+  return <div className="progress" aria-hidden="true">
+    {Array.from({ length: ROUNDS_PER_GAME }, (_, index) => (
+      <span className={complete || index + 1 < current ? "done" : index + 1 === current ? "current" : ""} key={index} />
+    ))}
+  </div>;
+}
+
+function ScoreAward({ score }: { score: number }) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const start = performance.now();
+    let handle = requestAnimationFrame(function tick(now) {
+      const progress = Math.min(1, (now - start) / 570);
+      setShown(Math.round(score * (1 - (1 - progress) ** 2)));
+      if (progress < 1) handle = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [score]);
+  return <p className="award"><span className="sr-only">+{scoreFormat.format(score)} очков</span>
+    <span className="animated-score" aria-hidden="true">+{scoreFormat.format(shown)} <small>очков</small></span>
+    <span className="static-score" aria-hidden="true">+{scoreFormat.format(score)} <small>очков</small></span>
+  </p>;
 }
 
 // This component runs in the browser and only stores public round data.
@@ -50,6 +112,11 @@ export default function Home() {
   const [guessedTimestampSeconds, setGuessedTimestampSeconds] = useState(0);
   const [guessResult, setGuessResult] = useState<GuessResult | null>(null);
   const [sessionScore, setSessionScore] = useState(0);
+  const [history, setHistory] = useState<RoundSummary[]>([]);
+  const [hasSavedGame, setHasSavedGame] = useState(false);
+  const [decade, setDecade] = useState<Decade | null>(null);
+  const [availableDecades, setAvailableDecades] = useState<number[] | null>(null);
+  const [intensity, setIntensity] = useState<Intensity>("standard");
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -63,33 +130,56 @@ export default function Home() {
     return { Authorization: `Bearer ${token}` };
   }
 
-  async function restoreGame(token: string) {
+  function changeIntensity(value: Intensity) {
+    setIntensity(value);
+    localStorage.setItem(LIGHT_KEY, value);
+  }
+
+  async function restoreGame(token: string, selectedDecade: Decade | null, openFinal = false) {
     const response = await fetch("/api/session", { headers: gameHeaders(token), cache: "no-store" });
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
       if (error.error === "FRAME_UNAVAILABLE") throw new Error("Игра или кадр недоступны. Начните новую игру.");
       if (response.status === 404 || response.status === 401) {
         sessionStorage.removeItem(GAME_TOKEN_KEY);
+        setHasSavedGame(false);
         throw new Error("Игра или кадр недоступны. Начните новую игру.");
       }
       throw new Error("Не удалось восстановить игру. Попробуйте снова.");
     }
-    const data: { totalScore: number; round: (PublicRound & { roundNumber: number; result: GuessResult | null; guessedTimestampSeconds: number | null }) | null } = await response.json();
+    const data: { totalScore: number; status: string; history: RoundSummary[]; round: (PublicRound & { roundNumber: number; result: GuessResult | null; guessedTimestampSeconds: number | null }) | null } = await response.json();
     setSessionScore(data.totalScore);
+    setHistory(data.history);
+    if (openFinal && data.status === "finished") {
+      setScreen("results");
+      return ROUNDS_PER_GAME;
+    }
     if (data.round) {
+      if (data.round.roundNumber === 1) localStorage.setItem(OPENING_FRAME_KEY, data.round.framePublicKey);
       setRound(data.round);
       setRoundNumber(data.round.roundNumber);
       setGuessResult(data.round.result);
       setGuessedTimestampSeconds(data.round.guessedTimestampSeconds ?? Math.round(data.round.runtimeSeconds / 2));
     } else {
-      await createRound(token);
+      await createRound(token, selectedDecade);
     }
+    return data.round?.roundNumber ?? 1;
   }
 
-  async function createRound(token: string) {
-    const response = await fetch("/api/round", { method: "POST", headers: gameHeaders(token) });
-    if (!response.ok) throw new Error("Не удалось загрузить раунд. Попробуйте снова.");
+  async function createRound(token: string, selectedDecade: Decade | null) {
+    const params = new URLSearchParams();
+    if (selectedDecade !== null) params.set("decade", String(selectedDecade));
+    const opening = localStorage.getItem(OPENING_FRAME_KEY);
+    if (opening) params.set("previousOpening", opening);
+    const response = await fetch(`/api/round?${params}`, { method: "POST", headers: gameHeaders(token) });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      if (data.error === "NOT_ENOUGH_FILMS") throw new Error("В этой подборке пока меньше пяти фильмов.");
+      if (data.error === "NO_FRAMES_AVAILABLE") throw new Error("В подборке закончились доступные кадры.");
+      throw new Error("Не удалось загрузить раунд. Попробуйте снова.");
+    }
     const next: PublicRound & { roundNumber: number } = await response.json();
+    if (next.roundNumber === 1) localStorage.setItem(OPENING_FRAME_KEY, next.framePublicKey);
     setRound(next);
     setRoundNumber(next.roundNumber);
     setGuessResult(null);
@@ -99,27 +189,44 @@ export default function Home() {
   async function loadGame() {
     const token = sessionStorage.getItem(GAME_TOKEN_KEY);
     if (!token) { setScreen("menu"); return; }
+    const selectedDecade = DECADES.find((year) => String(year) === sessionStorage.getItem(DECADE_KEY)) ?? null;
+    setDecade(selectedDecade);
     setScreen("game");
     setIsLoading(true);
     setErrorMessage(null);
-    try { await restoreGame(token); }
+    try { await restoreGame(token, selectedDecade, true); }
     catch (error) { setErrorMessage(error instanceof Error ? error.message : "Не удалось загрузить игру."); }
     finally { setIsLoading(false); }
   }
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadGame(), 0);
+    const timer = window.setTimeout(() => {
+      const saved = localStorage.getItem(LIGHT_KEY);
+      if (saved === "off" || saved === "low" || saved === "standard") setIntensity(saved);
+      setHasSavedGame(Boolean(sessionStorage.getItem(GAME_TOKEN_KEY)));
+    }, 0);
     return () => window.clearTimeout(timer);
-    // Restore only once when this tab opens or reloads.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function handleStartGame() {
+  useEffect(() => {
+    if (screen !== "menu") return;
+    const controller = new AbortController();
+    fetch("/api/round", { signal: controller.signal, cache: "no-store" })
+      .then(async (response) => {
+        if (response.ok) setAvailableDecades((await response.json()).decades);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [screen]);
+
+  async function handleStartGame(selectedDecade: Decade | null) {
     if (startingGame.current) return;
     startingGame.current = true;
     setScreen("game");
     setRound(null);
     setGuessResult(null);
+    setHistory([]);
+    setDecade(selectedDecade);
     setIsLoading(true);
     setErrorMessage(null);
     try {
@@ -133,8 +240,10 @@ export default function Home() {
       if (!response.ok) throw new Error("Не удалось начать игру. Попробуйте снова.");
       const { token }: { token: string } = await response.json();
       sessionStorage.setItem(GAME_TOKEN_KEY, token);
+      setHasSavedGame(true);
+      sessionStorage.setItem(DECADE_KEY, selectedDecade === null ? "" : String(selectedDecade));
       setSessionScore(0);
-      await createRound(token);
+      await createRound(token, selectedDecade);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Не удалось начать игру.");
     } finally { setIsLoading(false); startingGame.current = false; }
@@ -153,9 +262,9 @@ export default function Home() {
       });
       if (!response.ok) {
         const error = await response.json().catch(() => ({}));
-        throw new Error(error.error === "FRAME_UNAVAILABLE" ? "Игра или кадр недоступны. Начните новую игру." : "Не удалось загрузить раунд. Попробуйте снова.");
+        throw new Error(error.error === "FRAME_UNAVAILABLE" ? "Игра или кадр недоступны. Начни новую игру." : "Не удалось проверить ответ. Попробуй снова.");
       }
-      await restoreGame(token);
+      await restoreGame(token, decade);
     } catch (error) { setErrorMessage(error instanceof TypeError ? "Не удалось проверить ответ. Попробуйте снова." : error instanceof Error ? error.message : "Не удалось проверить ответ."); }
     finally { setIsSubmitting(false); }
   }
@@ -179,16 +288,20 @@ export default function Home() {
     if (!token || isSubmitting) return;
     setIsSubmitting(true);
     setErrorMessage(null);
-    try { await createRound(token); }
-    catch {
+    try { await createRound(token, decade); }
+    catch (error) {
       // The server may have created the round even if the response was lost.
-      try { await restoreGame(token); }
-      catch (error) { setErrorMessage(error instanceof TypeError ? "Не удалось проверить ответ. Попробуйте снова." : error instanceof Error ? error.message : "Не удалось проверить ответ."); }
+      try {
+        if (await restoreGame(token, decade) > roundNumber) return;
+      }
+      catch { /* The previous round remains available if recovery fails. */ }
+      setErrorMessage(error instanceof Error ? error.message : "Не удалось загрузить раунд.");
     } finally { setIsSubmitting(false); }
   }
 
   async function handleReturnToMenu() {
-    if (screen === "game" && !window.confirm("Выйти из игры? Матч завершится, а счёт не перенесётся в новую игру.")) return;
+    if (screen === "game" && round && !(roundNumber === ROUNDS_PER_GAME && guessResult) &&
+      !window.confirm("Завершить текущую партию и выйти в меню?")) return;
     const token = sessionStorage.getItem(GAME_TOKEN_KEY);
     if (token) {
       try {
@@ -196,286 +309,228 @@ export default function Home() {
         if (!response.ok && response.status !== 404) throw new Error();
       } catch { setErrorMessage("Не удалось завершить игру. Попробуйте снова."); return; }
       sessionStorage.removeItem(GAME_TOKEN_KEY);
+      sessionStorage.removeItem(DECADE_KEY);
     }
     setRound(null);
+    setHasSavedGame(false);
     setSessionScore(0);
     setErrorMessage(null);
     setScreen("menu");
   }
 
-    if (screen === "menu") {
+
+  const settings = <Settings intensity={intensity} onChange={changeIntensity} />;
+  const modeName = decade === null ? "Классика" : `${decade}-е`;
+  const error = errorMessage && <p className="game-error" role="alert">{errorMessage}</p>;
+
+  if (screen === "menu") {
     return (
-        // <main className="relative min-h-screen overflow-hidden bg-zinc-950 text-zinc-100">
-        // <div className="crt-bg">
-        //     <img
-        //     src="/5DEQH87W.jpg" 
-        //     alt=""
-        //     className="crt-bg-image"
-        //     />
-        // </div>
-
-        // <div className="relative z-10 flex min-h-screen w-full flex-col items-center justify-center px-6 text-center">
-
-        //     <h1 className="text-6xl font-bold tracking-tight text-emerald-950 text-shadow-lg text-shadow-amber-400/20">
-        //         CinemaGuesser
-        //     </h1>
-
-        //     <p className="mt-5 text-zinc-300">
-        //     Угадайте, на какой минуте фильма сделан этот кадр.
-        //     </p>
-
-        //     <button
-        //     type="button"
-        //     onClick={handleStartGame}
-        //     className="mt-10 rounded-lg bg-amber-400 px-8 py-3 font-medium text-zinc-950 transition hover:bg-amber-300"
-        //     >
-        //     Играть
-        //     </button>
-        // </div>
-        // </main>
-
-        <main className="relative min-h-screen overflow-hidden bg-zinc-950 text-zinc-100">
-            
-             <div className="crt-bg">
-                <img
-                    src="/5DEQH87W.jpg"
-                    alt=""
-                    className="crt-bg-image"
-                />
+      <main className="cinema-shell lobby">
+        <header className="lobby-header">
+          <span className="studio-mark">KURAGE</span>
+          {settings}
+        </header>
+        <div className="lobby-intro">
+          <h1>CinemaGuesser</h1>
+          <p>Угадай, на какой минуте фильма сделан кадр</p>
+          <div className="format-selector" aria-label="Формат игры">
+            <span className="active-format">Соло</span>
+            <span>Мультиплеер <small>Скоро</small></span>
+          </div>
+        </div>
+        <section className="classic-hero" aria-labelledby="classic-title">
+          <div className="classic-copy">
+            <p className="eyebrow">Основной режим</p>
+            <h2 id="classic-title">Классика</h2>
+            <p className="classic-description">Разные фильмы, разные жанры. Найди момент для каждого кадра.</p>
+            <p className="round-count"><span aria-hidden="true">▤</span> {ROUNDS_PER_GAME} раундов</p>
+            <div className="classic-actions">
+              <button type="button" className="button primary" onClick={() => handleStartGame(null)}>
+                <span aria-hidden="true">▶</span> {hasSavedGame ? "Новая игра" : "Играть"}
+              </button>
+              {hasSavedGame && <button type="button" className="button secondary" onClick={loadGame}>Продолжить партию</button>}
             </div>
-
-            <MenuWebGLBackground />
-            
-            <div className="relative z-10 flex min-h-screen w-full flex-col items-center justify-center px-6 text-center">
-             
-                <h1 className="text-6xl font-bold tracking-tight">
-                CinemaGuesser
-                </h1>
-
-                <p className="mt-2 text-zinc-300">
-                Угадайте, на какой минуте фильма сделан кадр
-                </p>
-
-                <button
-                type="button"
-                onClick={handleStartGame}
-                className="mt-10 rounded-lg bg-emerald-400 px-6 py-3 font-large text-emerald-950 transition hover:bg-emerald-300"
-                >
-                Играть
-                </button>
-            </div>
-        </main>
+          </div>
+        </section>
+        <section className="collection-grid" aria-label="Другие подборки">
+          <article className="collection week">
+            <span className="collection-status">Скоро</span>
+            <h2>Режим недели</h2>
+            <p>Тематическая подборка</p>
+          </article>
+          {DECADES.map((year) => {
+            const available = availableDecades?.includes(year);
+            const art = { "--card-image": `url("/menu/${year}.webp")` } as CSSProperties;
+            return available ? (
+              <button type="button" className="collection decade" key={year} style={art} onClick={() => handleStartGame(year)}>
+                <strong>{year}-е</strong>
+                <span>{ROUNDS_PER_GAME} раундов <span aria-hidden="true">↗</span></span>
+              </button>
+            ) : (
+              <article className="collection decade" key={year} style={art}>
+                <h2>{year}-е</h2>
+                <p>{availableDecades ? "Меньше 5 фильмов" : "Недоступно"}</p>
+              </article>
+            );
+          })}
+        </section>
+      </main>
     );
-    }
+  }
 
   if (screen === "results") {
+    const total = history.reduce((sum, item) => sum + item.score, 0);
+    const average = Math.round(history.reduce((sum, item) => sum + item.differenceSeconds, 0) / history.length);
+    const best = history.reduce<RoundSummary | null>(
+      (closest, item) => !closest || item.differenceSeconds < closest.differenceSeconds ? item : closest, null,
+    );
+    const finalArt = best?.frameImage ? { "--final-art": `url("${best.frameImage}")` } as CSSProperties : undefined;
     return (
-      <main className="flex min-h-screen w-full items-center justify-center bg-zinc-950 px-6 py-10 text-zinc-100">
-        <h1 className="fixed right-6 top-6 z-10 text-4xl font-bold tracking-tight sm:text-2xl">
-            CinemaGuesser
-        </h1>
-
-        <div className="results-enter flex w-full max-w-xl flex-col items-center text-center">
-          
-            <p className="text-5xl font-medium text-amber-400">Игра завершена</p>
-            <p className="mt-5 text-zinc-400">Набрано очков:</p>
-            <p className="mt-3 text-6xl font-bold text-emerald-400">
-                {sessionScore}
-            </p>
-            <div className="mt-10 flex flex-wrap justify-center gap-3">
-            <button
-                type="button"
-                onClick={handleStartGame}
-                className="rounded-lg bg-amber-400 px-6 py-3 font-medium text-zinc-950 transition hover:bg-amber-300"
-            >
-                Начать игру заново
-            </button>
-            <button
-                type="button"
-                onClick={handleReturnToMenu}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-6 py-3 font-medium text-zinc-200 transition hover:border-zinc-500 hover:bg-zinc-800"
-            >
-                Вернуться в главное меню
-            </button>
-          </div>
+      <main className="cinema-shell finale" style={finalArt}>
+        <header className="screen-header">
+          <Brand />
+          <Progress current={ROUNDS_PER_GAME} complete />
+          <span className="mode-pill">{modeName}</span>
+        </header>
+        <div className="finale-content">
+          <section className="final-score" aria-labelledby="final-title">
+            <p className="eyebrow">Игра завершена</p>
+            <h1 id="final-title">Результаты партии</h1>
+            <div className="total-score">
+              <strong>{scoreFormat.format(total)}</strong>
+              <span>Общий счёт</span>
+            </div>
+            {best && <dl className="final-stats">
+              <div><dt>Средняя ошибка</dt><dd>{formatTime(average)}</dd></div>
+              <div><dt>Лучший раунд · {best.roundNumber}</dt><dd>{formatTime(best.differenceSeconds)}</dd></div>
+            </dl>}
+          </section>
+          <section className="recap" aria-labelledby="recap-title">
+            <h2 id="recap-title">Раунды</h2>
+            <table aria-labelledby="recap-title">
+              <thead><tr><th scope="col">Фильм</th><th scope="col">Ответ</th><th scope="col">Верно</th><th scope="col">Ошибка</th><th scope="col">Очки</th></tr></thead>
+              <tbody>
+                {history.map((item) => (
+                  <tr key={item.roundNumber}>
+                    <th scope="row">
+                      <span className="recap-movie">
+                        <span className="recap-index" aria-label={`Раунд ${item.roundNumber}`}>{item.roundNumber}</span>
+                        {item.frameImage && <Image src={item.frameImage} alt="" width={68} height={40} unoptimized />}
+                        <span>{item.title ?? "Фильм недоступен"}{item.year && <small>{item.year}</small>}</span>
+                      </span>
+                    </th>
+                    <td>{formatTime(item.guessedTimestampSeconds)}</td>
+                    <td>{formatTime(item.actualTimestampSeconds)}</td>
+                    <td>{formatTime(item.differenceSeconds)}</td>
+                    <td className="recap-points">{scoreFormat.format(item.score)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        </div>
+        {error}
+        <div className="screen-actions">
+          <button type="button" className="button primary" onClick={() => handleStartGame(decade)}><span aria-hidden="true">▶</span> Играть снова</button>
+          <button type="button" className="button secondary" onClick={handleReturnToMenu}>В главное меню</button>
         </div>
       </main>
     );
   }
 
-  if (isLoading) {
+  if (isLoading || !round) {
     return (
-      <main className="flex min-h-screen w-full items-center justify-center bg-zinc-950 px-6 text-zinc-100">
-        <p className="text-zinc-400">Загрузка раунда...</p>
+      <main className="cinema-shell game-placeholder">
+        <Brand />
+        {isLoading ? <p role="status">Загружаем раунд…</p> : (
+          <>
+            {error || <p role="status">Раунд недоступен.</p>}
+            <div className="screen-actions">
+              <button type="button" className="button primary" onClick={() => sessionStorage.getItem(GAME_TOKEN_KEY) ? loadGame() : handleStartGame(decade)}>Попробовать снова</button>
+              <button type="button" className="button secondary" onClick={handleReturnToMenu}>В главное меню</button>
+            </div>
+          </>
+        )}
       </main>
     );
   }
 
-  if (!round) {
-    return (
-      <main className="flex min-h-screen w-full items-center justify-center bg-zinc-950 px-6 text-zinc-100">
-        <div className="text-center">
-          <p className="text-zinc-400">
-            {errorMessage ?? "Round unavailable."}
-          </p>
-          <button
-            type="button"
-            onClick={() => sessionStorage.getItem(GAME_TOKEN_KEY) ? void loadGame() : void handleStartGame()}
-            className="mt-6 rounded-lg bg-amber-400 px-6 py-3 font-medium text-zinc-950 transition hover:bg-amber-300"
-          >
-            Попробовать снова
-          </button>
-        </div>
-      </main>
-    );
-  }
+  const guessPosition = guessedTimestampSeconds / round.runtimeSeconds * 100;
+  const targetPosition = targetTimestampSeconds / round.runtimeSeconds * 100;
+  const timelineStyle = {
+    "--guess": `${guessPosition}%`,
+    "--target": `${targetPosition}%`,
+    "--start": `${Math.min(guessPosition, targetPosition)}%`,
+    "--distance": `${Math.abs(guessPosition - targetPosition)}%`,
+    "--reveal-origin": guessPosition > targetPosition ? "right" : "left",
+  } as CSSProperties;
 
   return (
-    <main className="flex min-h-screen w-full flex-col items-center bg-zinc-950 px-4 py-4 text-zinc-100 sm:px-6">
-      <header className="flex w-full max-w-5xl flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={handleReturnToMenu}
-          className="min-h-11 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-medium text-zinc-200 transition hover:border-zinc-500 hover:bg-zinc-800"
-        >
-          Выйти в главное меню
+    <main className="cinema-shell game">
+      <header className="screen-header">
+        <button type="button" className="brand-link" onClick={handleReturnToMenu} disabled={isSubmitting} aria-label="В главное меню">
+          <span className="back-arrow" aria-hidden="true">←</span><Brand />
         </button>
-        <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
-          CinemaGuesser
-        </h1>
+        <span className="mode-pill">{modeName}</span>
+        {settings}
       </header>
-
-      <div className="flex w-full max-w-5xl flex-1 flex-col items-center justify-center pt-3 text-center">
-        <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-1 text-sm font-medium">
-          <p className="text-amber-400">
-            Раунд {roundNumber} / {ROUNDS_PER_GAME}
-          </p>
-          <p className="text-zinc-400">Общий счёт: {sessionScore}</p>
+      <section className="round-content" aria-label="Игровой раунд">
+        <div className="round-status">
+          <p>Раунд <strong>{roundNumber} / {ROUNDS_PER_GAME}</strong></p>
+          <Progress current={roundNumber} />
+          <p>Общий счёт <strong className="gold">{scoreFormat.format(sessionScore)}</strong></p>
         </div>
-
-        <div className="game-frame relative mt-3 aspect-video w-full overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl">
-          <Image
-            src={round.frameImage}
-            alt={`Frame from ${round.title}`}
-            fill
-            priority
-            className="object-contain"
-          />
+        <AmbientFrame src={round.frameImage} title={round.title} intensity={intensity} revealed={isResultShown} />
+        <div className="movie-meta" key={round.framePublicKey}>
+          <h1>{round.title} <span>({round.year})</span></h1>
+          <p aria-label={`Хронометраж ${formatTime(round.runtimeSeconds)}`}><span aria-hidden="true">◷</span> {formatTime(round.runtimeSeconds)}</p>
         </div>
-
-        <p className="mt-2 text-sm text-zinc-400">
-          {round.title} ({round.year})
-        </p>
-
-        <div className="mt-3 w-full max-w-4xl">
-          <div className="mb-1 flex justify-between text-xs text-zinc-400">
-            <span>0:00</span>
-            <span>{formatTime(round.runtimeSeconds)}</span>
+        <section className="timeline" aria-label="Таймлайн фильма" style={timelineStyle}>
+          <div className="timeline-values">
+            <p className="time-pill guess-value">Твой ответ <strong>{formatTime(guessedTimestampSeconds)}</strong></p>
+            {guessResult && <p className="time-pill actual-value">Верно <strong>{formatTime(targetTimestampSeconds)}</strong></p>}
           </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => handleAdjustGuess(-1)}
-              disabled={isResultShown || guessedTimestampSeconds === 0}
-              className="h-11 w-11 shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 text-lg text-zinc-200 transition hover:border-zinc-500 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
-              aria-label="Сдвинуть выбор на одну секунду назад"
-              title="На секунду назад"
-            >
-              ←
-            </button>
-
-            <input
-              type="range"
-              min="0"
-              max={round.runtimeSeconds}
-              step="1"
-              value={guessedTimestampSeconds}
-              disabled={isResultShown}
-              onChange={(event) =>
-                setGuessedTimestampSeconds(Number(event.target.value))
-              }
-              className="h-11 min-w-0 flex-1 cursor-pointer accent-amber-400 disabled:cursor-not-allowed"
-              aria-label="Выбор момента на таймлайне фильма"
-            />
-
-            <button
-              type="button"
-              onClick={() => handleAdjustGuess(1)}
-              disabled={
-                isResultShown ||
-                guessedTimestampSeconds === round.runtimeSeconds
-              }
-              className="h-11 w-11 shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 text-lg text-zinc-200 transition hover:border-zinc-500 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
-              aria-label="Сдвинуть выбор на одну секунду вперёд"
-              title="На секунду вперёд"
-            >
-              →
-            </button>
+          <div className="timeline-controls">
+            <button type="button" className="button secondary nudge" disabled={isResultShown || isSubmitting || guessedTimestampSeconds === 0} onClick={() => handleAdjustGuess(-1)} aria-label="На секунду назад">−1 с</button>
+            <div className="scrubber" data-revealed={isResultShown}>
+              <div className="scale" aria-hidden="true">
+                <div className="scale-track" />
+                <div className="scale-fill" />
+                {guessResult && <span className="scale-marker actual-marker" />}
+                <span className="scale-marker guess-marker" />
+              </div>
+              <input type="range" min={0} max={round.runtimeSeconds} step={1} value={guessedTimestampSeconds}
+                disabled={isResultShown || isSubmitting}
+                onChange={(event) => setGuessedTimestampSeconds(Number(event.target.value))}
+                aria-label="Выбор момента на таймлайне фильма"
+                aria-valuetext={formatTime(guessedTimestampSeconds)}
+              />
+              <div className="scale-ends" aria-hidden="true"><span>00:00</span><span>{formatTime(round.runtimeSeconds)}</span></div>
+            </div>
+            <button type="button" className="button secondary nudge" disabled={isResultShown || isSubmitting || guessedTimestampSeconds === round.runtimeSeconds} onClick={() => handleAdjustGuess(1)} aria-label="На секунду вперёд">+1 с</button>
           </div>
-
-          <div className="mt-1 flex flex-wrap justify-center gap-x-6 gap-y-1 text-sm text-zinc-400">
-            <span>
-              Твой выбор: {formatTime(guessedTimestampSeconds)}
-            </span>
-
-            {guessResult && (
-              <span className="text-emerald-400">
-                Верно: {formatTime(targetTimestampSeconds)}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {guessResult ? (
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1" aria-live="polite">
-            {differenceSeconds === 0 ? (
-              <p className="text-sm font-semibold text-emerald-400">
-                HEADSHOT
-              </p>
-            ) : (
-              <p className="text-sm font-semibold text-zinc-100">
-                Ошиблись на: {formatTime(differenceSeconds)}
-              </p>
-            )}
-            <p className="text-sm text-zinc-400">
-              Счёт: {guessResult.score}
-            </p>
-          </div>
-        ) : (
-          <p className="mt-2 text-sm text-zinc-400">
-            Передвинь маркер туда, где, по твоему мнению, находится этот кадр.
-          </p>
-        )}
-
-        {errorMessage && (
-          <p className="mt-2 text-sm text-red-400" role="alert">{errorMessage}</p>
-        )}
-
-        <div className="mt-3 flex flex-wrap justify-center gap-3">
+        </section>
+        <div className="round-feedback" aria-live="polite">
           {guessResult ? (
-            <button
-              type="button"
-              onClick={handleNextRound}
-              disabled={isSubmitting}
-              className="min-h-11 rounded-lg bg-amber-400 px-6 py-3 font-medium text-zinc-950 transition hover:bg-amber-300"
-            >
-              {roundNumber === ROUNDS_PER_GAME
-                ? "Завершить игру"
-                : "Следующий фильм"}
+            <>
+              <p className="difference">Ошибка <strong>{formatTime(differenceSeconds)}</strong></p>
+              <ScoreAward key={roundNumber} score={guessResult.score} />
+            </>
+          ) : <p className="round-hint">Укажи на шкале, когда в фильме появляется этот кадр</p>}
+        </div>
+        {error}
+        <div className="screen-actions">
+          {guessResult ? (
+            <button type="button" className="button primary reveal-action" onClick={handleNextRound} disabled={isSubmitting}>
+              {isSubmitting ? "Загружаем…" : roundNumber === ROUNDS_PER_GAME ? "Результаты партии" : "Следующий раунд"} <span aria-hidden="true">→</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={handleCheckGuess}
-              disabled={isSubmitting}
-              className="min-h-11 rounded-lg bg-amber-400 px-6 py-3 font-medium text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
-            >
-              {isSubmitting ? "Проверка..." : "Ответить"}
+            <button type="button" className="button primary" onClick={handleCheckGuess} disabled={isSubmitting}>
+              <span aria-hidden="true">▶</span> {isSubmitting ? "Проверяем…" : "Ответить"}
             </button>
           )}
         </div>
-      </div>
+      </section>
     </main>
   );
 }

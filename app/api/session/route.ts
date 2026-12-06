@@ -27,9 +27,21 @@ export async function GET(request: Request) {
       FROM app.session_rounds r LEFT JOIN app.v_frames_ready f ON f.frame_id = r.frame_id
       WHERE r.session_id = $1 ORDER BY r.round_number`, [session.rows[0].id]);
     const current = rounds.rows.at(-1);
-    if (current && !current.frame_id) return Response.json({ error: "FRAME_UNAVAILABLE" }, { status: 409 });
+    if (current && !current.frame_id && session.rows[0].status !== "finished") {
+      return Response.json({ error: "FRAME_UNAVAILABLE" }, { status: 409 });
+    }
     const score = rounds.rows.reduce((sum, row) => sum + (row.score ?? 0), 0);
-    return Response.json({ status: session.rows[0].status, totalScore: score, round: current ? {
+    const history = rounds.rows.filter((row) => row.answered_at).map((row) => ({
+      roundNumber: row.round_number,
+      title: row.title,
+      year: row.year,
+      frameImage: row.frame_public_key ? `/api/frame-image/${row.frame_public_key}` : null,
+      guessedTimestampSeconds: row.guessed_timestamp_seconds,
+      actualTimestampSeconds: row.actual_timestamp_seconds,
+      differenceSeconds: Math.abs(row.guessed_timestamp_seconds - row.actual_timestamp_seconds),
+      score: row.score,
+    }));
+    return Response.json({ status: session.rows[0].status, totalScore: score, history, round: current?.frame_id ? {
       roundNumber: current.round_number, guessedTimestampSeconds: current.guessed_timestamp_seconds, frameId: Number(current.frame_id), framePublicKey: current.frame_public_key,
       imdbTconst: current.imdb_tconst, title: current.title, year: current.year, runtimeSeconds: current.runtime_seconds,
       frameImage: `/api/frame-image/${current.frame_public_key}`, imageWidth: current.image_width, imageHeight: current.image_height,

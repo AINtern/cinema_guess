@@ -1,6 +1,7 @@
 ﻿import { calculateScore } from "@/lib/scoring";
 import { db } from "@/src/lib/db";
 import { tokenHash } from "@/src/lib/game-token";
+import { ROUNDS_PER_GAME } from "@/lib/game-modes";
 
 export async function POST(request: Request) {
   const hash = tokenHash(request);
@@ -27,7 +28,7 @@ export async function POST(request: Request) {
     if (runtime <= 0 || guessed > runtime) { await client.query("ROLLBACK"); return Response.json({ error: "INVALID_GUESS" }, { status: 400 }); }
     const score = calculateScore(guessed / runtime, actual / runtime);
     await client.query("UPDATE app.session_rounds SET guessed_timestamp_seconds=$1, actual_timestamp_seconds=$2, runtime_seconds=$3, score=$4, answered_at=now() WHERE id=$5", [guessed, actual, runtime, score, round.id]);
-    if (round.round_number === 5) await client.query("UPDATE app.game_sessions SET status='finished' WHERE id=$1", [session.rows[0].id]);
+    if (round.round_number === ROUNDS_PER_GAME) await client.query("UPDATE app.game_sessions SET status='finished' WHERE id=$1", [session.rows[0].id]);
     await client.query("COMMIT");
     return Response.json({ actualTimestampSeconds: actual, differenceSeconds: Math.abs(guessed - actual), score });
   } catch (error) {
