@@ -2,7 +2,7 @@
 
 CinemaGuesser is a browser game about placing a movie frame at the right point on the film timeline. The solo game has five rounds, a timeline accurate to the second, and a final breakdown of all five answers. Play Classic for a mixed selection, or choose a decade when the PostgreSQL catalog has at least five distinct films from it.
 
-The frame lights the surrounding screen. Ambilight samples six regions of the displayed image once per load and fades between palettes. Choose standard, low or off in Settings. If pixels cannot be read, the effect falls back to a neutral glow. Menu art uses smaller WebP copies of the repository's existing film stills; the design references aren't loaded by the app.
+The interface uses the same graphite Nordic Cinema palette from menu to final score. Ambilight samples six regions of the displayed image once per load and fades between palettes. Choose standard, low or off in Settings. If pixels cannot be read, the effect falls back to a neutral glow. The final screen uses the frame from the closest guess for its background. Menu art uses smaller WebP copies of the repository's existing film stills; the design references aren't loaded by the app.
 
 The interface uses local Manrope, Inter and IBM Plex Mono with Cyrillic support. See [font files and licenses](app/fonts/README.md).
 

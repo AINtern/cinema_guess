@@ -56,10 +56,18 @@ function formatTime(totalSeconds: number) {
   return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
 }
 
-function Settings({ intensity, onChange }: { intensity: Intensity; onChange: (value: Intensity) => void }) {
+function Settings({ intensity, onChange }: {
+  intensity: Intensity;
+  onChange: (value: Intensity) => void;
+}) {
   return (
     <details className="settings">
-      <summary className="button secondary icon-button" aria-label="Настройки" title="Настройки">⚙</summary>
+      <summary className="button secondary icon-button" aria-label="Настройки" title="Настройки">
+        <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10 3h4l.6 2.4 1.5.9 2.4-.7 2 3.4-1.8 1.8v1.8l1.8 1.8-2 3.4-2.4-.7-1.5.9L14 21h-4l-.6-2.4-1.5-.9-2.4.7-2-3.4 1.8-1.8v-1.8L3.5 9.6l2-3.4 2.4.7 1.5-.9L10 3Z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      </summary>
       <fieldset className="settings-panel">
         <legend>Ambilight</legend>
         {(Object.keys(LIGHT_OPTIONS) as Intensity[]).map((value) => (
@@ -74,7 +82,7 @@ function Settings({ intensity, onChange }: { intensity: Intensity; onChange: (va
 }
 
 function Brand() {
-  return <span className="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 13h24v14H4zM4 13l-1-6 24-5 1 6-24 5ZM8 6l5 5m3-7 5 5m-8 9 6 3-6 3Z" /></svg>CinemaGuesser</span>;
+  return <span className="brand">CinemaGuesser</span>;
 }
 
 function Progress({ current, complete = false }: { current: number; complete?: boolean }) {
@@ -333,8 +341,8 @@ export default function Home() {
         <div className="lobby-intro">
           <h1>CinemaGuesser</h1>
           <p>Угадай, на какой минуте фильма сделан кадр</p>
-          <div className="format-selector" aria-label="Формат игры">
-            <span className="active-format">Соло</span>
+          <div className="format-selector" role="group" aria-label="Формат игры">
+            <span className="active-format" aria-current="true">Соло</span>
             <span>Мультиплеер <small>Скоро</small></span>
           </div>
         </div>
@@ -343,10 +351,10 @@ export default function Home() {
             <p className="eyebrow">Основной режим</p>
             <h2 id="classic-title">Классика</h2>
             <p className="classic-description">Разные фильмы, разные жанры. Найди момент для каждого кадра.</p>
-            <p className="round-count"><span aria-hidden="true">▤</span> {ROUNDS_PER_GAME} раундов</p>
+            <p className="round-count">{ROUNDS_PER_GAME} раундов</p>
             <div className="classic-actions">
               <button type="button" className="button primary" onClick={() => handleStartGame(null)}>
-                <span aria-hidden="true">▶</span> {hasSavedGame ? "Новая игра" : "Играть"}
+                {hasSavedGame ? "Новая игра" : "Играть"}
               </button>
               {hasSavedGame && <button type="button" className="button secondary" onClick={loadGame}>Продолжить партию</button>}
             </div>
@@ -386,7 +394,7 @@ export default function Home() {
     );
     const finalArt = best?.frameImage ? { "--final-art": `url("${best.frameImage}")` } as CSSProperties : undefined;
     return (
-      <main className="cinema-shell finale" style={finalArt}>
+      <main className="cinema-shell finale" data-intensity={intensity} style={finalArt}>
         <header className="screen-header">
           <Brand />
           <Progress current={ROUNDS_PER_GAME} complete />
@@ -431,7 +439,7 @@ export default function Home() {
         </div>
         {error}
         <div className="screen-actions">
-          <button type="button" className="button primary" onClick={() => handleStartGame(decade)}><span aria-hidden="true">▶</span> Играть снова</button>
+          <button type="button" className="button primary" onClick={() => handleStartGame(decade)}>Играть снова</button>
           <button type="button" className="button secondary" onClick={handleReturnToMenu}>В главное меню</button>
         </div>
       </main>
@@ -478,17 +486,17 @@ export default function Home() {
         <div className="round-status">
           <p>Раунд <strong>{roundNumber} / {ROUNDS_PER_GAME}</strong></p>
           <Progress current={roundNumber} />
-          <p>Общий счёт <strong className="gold">{scoreFormat.format(sessionScore)}</strong></p>
+          <p>Общий счёт <strong className="running-score">{scoreFormat.format(sessionScore)}</strong></p>
         </div>
-        <AmbientFrame src={round.frameImage} title={round.title} intensity={intensity} revealed={isResultShown} />
+        <AmbientFrame src={round.frameImage} title={round.title} intensity={intensity} />
         <div className="movie-meta" key={round.framePublicKey}>
           <h1>{round.title} <span>({round.year})</span></h1>
-          <p aria-label={`Хронометраж ${formatTime(round.runtimeSeconds)}`}><span aria-hidden="true">◷</span> {formatTime(round.runtimeSeconds)}</p>
+          <p aria-label={`Хронометраж ${formatTime(round.runtimeSeconds)}`}>{formatTime(round.runtimeSeconds)}</p>
         </div>
         <section className="timeline" aria-label="Таймлайн фильма" style={timelineStyle}>
           <div className="timeline-values">
-            <p className="time-pill guess-value">Твой ответ <strong>{formatTime(guessedTimestampSeconds)}</strong></p>
-            {guessResult && <p className="time-pill actual-value">Верно <strong>{formatTime(targetTimestampSeconds)}</strong></p>}
+            <p className="time-readout guess-value">Твой ответ <strong>{formatTime(guessedTimestampSeconds)}</strong></p>
+            {guessResult && <p className="time-readout actual-value">Верно <strong>{formatTime(targetTimestampSeconds)}</strong></p>}
           </div>
           <div className="timeline-controls">
             <button type="button" className="button secondary nudge" disabled={isResultShown || isSubmitting || guessedTimestampSeconds === 0} onClick={() => handleAdjustGuess(-1)} aria-label="На секунду назад">−1 с</button>
@@ -526,7 +534,7 @@ export default function Home() {
             </button>
           ) : (
             <button type="button" className="button primary" onClick={handleCheckGuess} disabled={isSubmitting}>
-              <span aria-hidden="true">▶</span> {isSubmitting ? "Проверяем…" : "Ответить"}
+              {isSubmitting ? "Проверяем…" : "Ответить"}
             </button>
           )}
         </div>

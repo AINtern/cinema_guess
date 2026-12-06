@@ -6,7 +6,6 @@ type Props = {
   src: string;
   title: string;
   intensity: "off" | "low" | "standard";
-  revealed: boolean;
 };
 
 function sampleLight(image: HTMLImageElement) {
@@ -45,7 +44,7 @@ function sampleLight(image: HTMLImageElement) {
   return gradients.join(", ");
 }
 
-export function AmbientFrame({ src, title, intensity, revealed }: Props) {
+export function AmbientFrame({ src, title, intensity }: Props) {
   const [light, setLight] = useState<{ front: number; layers: (string | null)[] }>({
     front: 0,
     layers: [null, null],
@@ -61,7 +60,7 @@ export function AmbientFrame({ src, title, intensity, revealed }: Props) {
   }
 
   return (
-    <div className="frame-stage" data-revealed={revealed}>
+    <div className="frame-stage">
       <div className="ambilight" data-intensity={intensity} aria-hidden="true">
         {light.layers.map((background, index) => (
           <div
